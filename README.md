@@ -2,6 +2,11 @@
 
 rattler-build recipe (i.e. conda recipe v1) generator for ROS packages
 
+**vinca 0.3.0 is the last release of the Python vinca.** Its successor is a Rust
+rewrite ([vinca-rs](https://github.com/Tobias-Fischer/vinca-rs)), which takes over
+this repository after the release; the Python version stays available at the
+`v0.3.0` tag.
+
 **WARNING**:
 This project is actively mantained and can frequently change based on the needs of the RoboStack project.
 
