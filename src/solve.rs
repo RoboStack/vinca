@@ -1,4 +1,4 @@
-//! `vinca-rs solve --platform <subdir> -c <channel>...`: solve the host environments
+//! `vinca solve --platform <subdir> -c <channel>...`: solve the host environments
 //! of recipes, one JSON request per stdin line, with the repodata loaded once and
 //! kept in memory.
 //!

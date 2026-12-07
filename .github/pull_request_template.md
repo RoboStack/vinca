@@ -18,4 +18,4 @@ Fixes #{issue}
 
 ### Checklist:
 - [ ] I understand the purpose of my changes and how they interact with the greater system.
-- [ ] Deliberate differences from vinca's recipes are documented under "Differences from Python vinca" in the README.
+- [ ] Deliberate differences from the Python vinca's recipes are documented under "Differences from Python vinca" in the README.

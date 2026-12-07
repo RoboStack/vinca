@@ -1,4 +1,4 @@
-# vinca-rs
+# vinca
 
 Generates the [rattler-build](https://rattler.build) recipes of a ROS
 distribution, and the GitHub Actions workflow that builds them, for
@@ -6,8 +6,8 @@ distribution, and the GitHub Actions workflow that builds them, for
 [pixi-build-ros](https://github.com/prefix-dev/pixi/tree/main/crates/pixi_build_ros)'s
 `package.xml` parsing and rattler-build's own crates for rendering.
 
-Status: experimental. It generates the same recipes as vinca for RoboStack's humble,
-about 20 times faster (see
+Status: experimental. It generates the same recipes as the Python vinca for
+RoboStack's humble, about 20 times faster (see
 [Differences from Python vinca](#differences-from-python-vinca)).
 
 The Python vinca lives on in the [`python`](https://github.com/RoboStack/vinca/tree/python)
@@ -18,30 +18,30 @@ branch; its last release is [v0.3.0](https://github.com/RoboStack/vinca/releases
 ```bash
 # recipes for one target platform, without those already published on the
 # configuration's skip_existing channels (same name, version and build string)
-vinca-rs generate --config vinca.yaml --platform linux-64 --out recipes
+vinca generate --config vinca.yaml --platform linux-64 --out recipes
 
 # every recipe, published or not
-vinca-rs generate --platform linux-64 --all
+vinca generate --platform linux-64 --all
 
 # the CI jobs that build ./recipes: as JSON, {"stages": [[{"id", "name", "recipes",
 # "needs"}]]} (RoboStack/vinca#201's format), and/or a workflow from a template
-vinca-rs workflow --platform linux-64 --recipes recipes --timings build_timings.json \
+vinca workflow --platform linux-64 --recipes recipes --timings build_timings.json \
   --json jobs.json \
   --template .github/build-template.yaml --out .github/workflows/build.yaml \
   --var distro=humble --var branch=buildbranch_humble_linux_64
 
 # pin a distribution's releases with their dependencies (rosdistro_snapshot.yaml)
-vinca-rs snapshot --distro jazzy --rosdistro-ref jazzy/2026-10-05
+vinca snapshot --distro jazzy --rosdistro-ref jazzy/2026-10-05
 
 # every selected package's requirements, as JSON (for dependency/pinning tools)
-vinca-rs requirements --platform linux-64
+vinca requirements --platform linux-64
 
 # solve recipes' host environments, one JSON request per line on stdin, with the
 # repodata kept in memory (RoboStack's check-deps: 161 s -> 30 s for humble)
-echo '{"recipe": "fake/recipe.yaml"}' | vinca-rs solve --platform linux-64 -c conda-forge
+echo '{"recipe": "fake/recipe.yaml"}' | vinca solve --platform linux-64 -c conda-forge
 ```
 
-As a conda package: `pixi add -c https://prefix.dev/tobias-fischer/robostack-tools vinca-rs` (every
+As a conda package: `pixi add -c https://prefix.dev/tobias-fischer/robostack-tools vinca` (every
 release is published there), `pixi build`, or a source dependency of another pixi workspace.
 
 ## Configuration
@@ -73,7 +73,7 @@ The keys of `vinca.yaml`:
 | key | |
 |---|---|
 | `ros_distro` | the rosdistro distribution |
-| `rosdistro_snapshot` | pinned releases with their dependencies (`vinca-rs snapshot`) |
+| `rosdistro_snapshot` | pinned releases with their dependencies (`vinca snapshot`) |
 | `rosdistro_additional_recipes` | packages from elsewhere: `url`, `tag` or `rev`, `version`, `additional_folder`, `package_xml_name`, `submodules`, `override` |
 | `packages_select_by_deps` | the packages to build, with their dependencies |
 | `packages_exclude` | not built, and dropped from other packages' dependencies |
@@ -85,11 +85,11 @@ The keys of `vinca.yaml`:
 | `conditional_python_dependency` | only packages with Python content (ament_python, message packages, Python dependencies) get Python in host/run and with it the Python variants; the others are built once, with a test that they install no Python modules |
 
 An additional recipe that replaces a release of the snapshot needs
-`override: <reason>` (RoboStack/vinca#126); vinca-rs warns when the release is newer.
+`override: <reason>` (RoboStack/vinca#126); vinca warns when the release is newer.
 
 ## The workflow
 
-vinca-rs decides what each job builds and which jobs it waits for. How a job builds
+vinca decides what each job builds and which jobs it waits for. How a job builds
 belongs to the caller: the template's `jobs.build` is copied once per job, in its
 place, with `@recipes@` replaced by the job's recipes (`@name@` for any
 `--var name=value`, in string values); its own `needs` and the template's other
@@ -108,7 +108,7 @@ workflow limit.
 
 ## Differences from Python vinca
 
-These are vinca's recipes for RoboStack's humble (vinca 74d1e85 / RoboStack/vinca#200):
+These are the Python vinca's recipes for RoboStack's humble (vinca 74d1e85 / RoboStack/vinca#200):
 
 - Same recipes on linux-64, osx-arm64 and win-64 (2531 / 2181 / 1837): patches,
   sources, tests and metadata are identical.
@@ -122,7 +122,7 @@ These are vinca's recipes for RoboStack's humble (vinca 74d1e85 / RoboStack/vinc
 - Licenses: an explicit table maps the common non-SPDX names, and everything else
   has to be valid SPDX.
 
-`vinca-rs snapshot` writes the same snapshot as vinca-snapshot (checked for jazzy at
+`vinca snapshot` writes the same snapshot as the Python vinca-snapshot (checked for jazzy at
 `jazzy/2026-10-05`: 2469 packages, identical), in 23 s instead of 6 min. Snapshot
 entries without `dependencies` are an error: regenerate the snapshot.
 
@@ -161,7 +161,7 @@ channels' repodata, `snapshot` rosdistro. `workflow` and the tests need none.
 The golden test (`src/golden.rs`) generates the offline distribution in
 `tests/fixture` for linux-64 and win-64 and compares with
 `tests/fixture/expected`; after an intended change, rewrite it with
-`VINCA_RS_UPDATE_GOLDEN=1 cargo test golden` and review the diff.
+`VINCA_UPDATE_GOLDEN=1 cargo test golden` and review the diff.
 
 To check that a change leaves real recipes alone, generate a distribution
 (e.g. RoboStack's `distros/<distro>/work`) with the old and the new binary and

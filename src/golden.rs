@@ -1,7 +1,7 @@
 //! The recipes of a small offline distribution (tests/fixture), against the ones
 //! checked in under tests/fixture/expected/<platform>. The package.xml files come
 //! from tests/fixture/package_xml as the rosdistro cache, so nothing is fetched.
-//! After an intended change: `VINCA_RS_UPDATE_GOLDEN=1 cargo test golden`.
+//! After an intended change: `VINCA_UPDATE_GOLDEN=1 cargo test golden`.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -63,7 +63,7 @@ fn golden_recipes() {
         let out = tmp.path().join("recipes");
         generate(platform, &out);
         let expected = Path::new(FIXTURE).join("expected").join(platform.as_str());
-        if std::env::var_os("VINCA_RS_UPDATE_GOLDEN").is_some() {
+        if std::env::var_os("VINCA_UPDATE_GOLDEN").is_some() {
             let _ = fs::remove_dir_all(&expected);
             for (p, text) in files(&out) {
                 fs::create_dir_all(expected.join(&p).parent().unwrap()).unwrap();

@@ -2,9 +2,9 @@
 
 - PREFER `pixi run` tasks over executables from your system.
 
-## Compatibility with vinca
+## Compatibility with the Python vinca
 
-- Generated recipes MUST stay equivalent to vinca's. Document deliberate differences under "Differences from Python vinca" in [README.md](README.md).
+- Generated recipes MUST stay equivalent to the Python vinca's. Document deliberate differences under "Differences from Python vinca" in [README.md](README.md).
 
 ## Testing
 

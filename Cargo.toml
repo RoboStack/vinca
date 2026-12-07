@@ -1,5 +1,5 @@
 [package]
-name = "vinca-rs"
+name = "vinca"
 version = "0.1.12"
 edition = "2024"
 description = "Conda (rattler-build) recipe and CI workflow generator for ROS distributions (RoboStack)"
@@ -8,7 +8,7 @@ license = "MIT"
 publish = false
 
 [[bin]]
-name = "vinca-rs"
+name = "vinca"
 path = "src/main.rs"
 
 [dependencies]

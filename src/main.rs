@@ -1,4 +1,4 @@
-//! vinca-rs: rattler-build recipes and the CI workflow building them, for a ROS
+//! vinca: rattler-build recipes and the CI workflow building them, for a ROS
 //! distribution (RoboStack).
 
 mod config;

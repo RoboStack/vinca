@@ -1,9 +1,9 @@
 //! The GitHub Actions workflow that builds a directory of recipes.
 //!
-//! vinca-rs only decides *what* each job builds and which jobs it waits for; *how* a
+//! vinca only decides *what* each job builds and which jobs it waits for; *how* a
 //! job builds is the caller's: a workflow template whose `jobs.build` is copied once
 //! per job, in its place (the template's other jobs stay as they are). In each copy
-//! `@recipes@` becomes the job's recipes, and vinca-rs sets the job's `name` and adds
+//! `@recipes@` becomes the job's recipes, and vinca sets the job's `name` and adds
 //! the jobs it waits for to the template's `needs`. Every other `@name@` in the
 //! template's string values is a `--var`, and `if`/`then`/`else` selectors are
 //! resolved for the target platform.
@@ -558,7 +558,7 @@ pub fn generate(recipes_dir: &Path, opts: &Options) -> Result<bool> {
         let yaml = template.as_ref().map(|t| render(t, &jobs, &needs)).transpose()?;
         let span = simulate(&jobs, &stages, &needs, &clock, opts.stage_barriers);
         let size = yaml.as_ref().map_or(0, String::len);
-        if std::env::var_os("VINCA_RS_DEBUG").is_some() {
+        if std::env::var_os("VINCA_DEBUG").is_some() {
             eprintln!("{how}: {} jobs, {:.0} min, {} KiB", jobs.len(), span / 60.0, size / 1024);
         }
         if size <= MAX_WORKFLOW_BYTES && best.as_ref().is_none_or(|b| span < b.0) {

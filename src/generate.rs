@@ -347,7 +347,7 @@ impl<'a> Generator<'a> {
         let folder = self.distro.additional_folder(ros);
         let source_dir = source_dir(folder, is_batch(build_type, !unix));
         let vars = ScriptVars {
-            generator: "vinca-rs (https://github.com/Tobias-Fischer/vinca-rs)",
+            generator: "vinca (https://github.com/RoboStack/vinca)",
             source_dir: &source_dir,
             package_prefix: &prefix,
             distro: &self.distro.name,

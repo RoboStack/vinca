@@ -45,8 +45,8 @@ pub enum Error {
     NoPackageXml(String),
     #[error("the snapshot entry of {0} has no dependencies")]
     #[diagnostic(help(
-        "regenerate the snapshot (`vinca-rs snapshot --distro <distro>`), or add the dependencies \
-         from the pinned releases (`vinca-rs snapshot --distro <distro> --fill-dependencies`)"
+        "regenerate the snapshot (`vinca snapshot --distro <distro>`), or add the dependencies \
+         from the pinned releases (`vinca snapshot --distro <distro> --fill-dependencies`)"
     ))]
     NoDependencies(String),
     #[error("only GitHub sources are supported: {0}")]
@@ -174,7 +174,7 @@ pub fn parse_package(xml: &str, pkg: &str, env: &HashMap<String, String>) -> Res
 
 pub fn client() -> Result<reqwest::blocking::Client> {
     reqwest::blocking::Client::builder()
-        .user_agent("vinca-rs")
+        .user_agent("vinca")
         .timeout(std::time::Duration::from_secs(120))
         .build()
         .map_err(Error::Client)

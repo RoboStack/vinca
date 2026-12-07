@@ -1,6 +1,6 @@
-# The vinca-rs conda package of every platform RoboStack builds for, for a v* tag
+# The vinca conda package of every platform RoboStack builds for, for a v* tag
 # uploaded to the prefix.dev channel tobias-fischer/robostack-tools (trusted publishing) and attached
-# to a GitHub release: RoboStack installs it instead of compiling vinca-rs in CI.
+# to a GitHub release: RoboStack installs it instead of compiling vinca in CI.
 name: Release
 on:
   push:
@@ -69,4 +69,4 @@ jobs:
           ls -l dist
           (cd dist && sha256sum *.conda > SHA256SUMS)
           gh release create "$GITHUB_REF_NAME" dist/* --repo "$GITHUB_REPOSITORY" \
-            --title "$GITHUB_REF_NAME" --notes "vinca-rs $GITHUB_REF_NAME: conda packages for linux-64, linux-aarch64, osx-64, osx-arm64 and win-64."
+            --title "$GITHUB_REF_NAME" --notes "vinca $GITHUB_REF_NAME: conda packages for linux-64, linux-aarch64, osx-64, osx-arm64 and win-64."
