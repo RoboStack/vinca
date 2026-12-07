@@ -15,7 +15,7 @@ c_stdlib_version = ["2.17"]
 # workspace (e.g. RoboStack's): vinca = { git = "https://github.com/RoboStack/vinca" }
 [package]
 name = "vinca"
-version = "0.1.12"
+version = "0.4.0"
 
 [package.build.backend]
 name = "pixi-build-rust"
