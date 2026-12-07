@@ -9,6 +9,7 @@ mod golden;
 mod recipe;
 mod selectors;
 mod skip_existing;
+mod snapshot;
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -48,9 +49,24 @@ enum Error {
     #[error(transparent)]
     #[diagnostic(transparent)]
     SkipExisting(#[from] skip_existing::Error),
+    #[error(transparent)]
+    #[diagnostic(transparent)]
+    Snapshot(#[from] snapshot::Error),
 }
 
 type Result<T, E = Error> = std::result::Result<T, E>;
+
+/// An error and its causes, as one line (a cause that its error's message already
+/// ends with only once).
+fn chain(e: &dyn std::error::Error) -> String {
+    let mut s = e.to_string();
+    for cause in std::iter::successors(e.source(), |c| c.source()).map(ToString::to_string) {
+        if !s.ends_with(&cause) {
+            s = format!("{s}: {cause}");
+        }
+    }
+    s
+}
 
 #[derive(Parser)]
 #[command(version, about)]
@@ -87,6 +103,24 @@ enum Command {
         /// generate every recipe, also those already on the skip_existing channels
         #[arg(long)]
         all: bool,
+    },
+    /// Pin a distribution's releases and their dependencies (rosdistro_snapshot.yaml)
+    Snapshot {
+        #[arg(long, short)]
+        distro: String,
+        /// a git ref of ros/rosdistro, e.g. a sync tag such as `jazzy/2026-10-05`
+        /// (default: the published cache, the latest state)
+        #[arg(long)]
+        rosdistro_ref: Option<String>,
+        /// only this package and its dependencies
+        #[arg(long, short)]
+        package: Option<String>,
+        #[arg(long, short, default_value = "rosdistro_snapshot.yaml")]
+        out: PathBuf,
+        /// don't snapshot again: add the dependencies to the entries of `out` that
+        /// have none, from their pinned releases (versions stay as they are)
+        #[arg(long)]
+        fill_dependencies: bool,
     },
     /// The requirements of every selected package for a platform, as JSON
     Requirements {
@@ -226,6 +260,13 @@ fn run(command: Command) -> Result<()> {
     match command {
         Command::Generate { target, out, variant_config, all } => {
             generate_cmd(target, out, variant_config, all)
+        }
+        Command::Snapshot { distro, rosdistro_ref, package, out, fill_dependencies } => {
+            if fill_dependencies {
+                Ok(snapshot::fill_dependencies(&distro, &out)?)
+            } else {
+                Ok(snapshot::write(&distro, rosdistro_ref.as_deref(), package.as_deref(), &out)?)
+            }
         }
         Command::Requirements { target, out } => requirements_cmd(target, out),
     }
