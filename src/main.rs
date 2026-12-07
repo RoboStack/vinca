@@ -11,6 +11,7 @@ mod selectors;
 mod skip_existing;
 mod snapshot;
 mod solve;
+mod workflow;
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -25,6 +26,11 @@ use thiserror::Error;
 
 #[derive(Debug, Error, Diagnostic)]
 enum Error {
+    #[error("nothing to write")]
+    #[diagnostic(help("give --out (with --template) and/or --json"))]
+    NothingToWrite,
+    #[error("invalid timings {}", path.display())]
+    Timings { path: PathBuf, source: serde_json::Error },
     #[error("{} is not a recipes directory: it has {}", dir.display(), entry.display())]
     #[diagnostic(help(
         "--out is emptied first, so it must be empty or hold only recipe directories \
@@ -56,6 +62,9 @@ enum Error {
     #[error(transparent)]
     #[diagnostic(transparent)]
     Solve(#[from] solve::Error),
+    #[error(transparent)]
+    #[diagnostic(transparent)]
+    Workflow(#[from] workflow::Error),
 }
 
 type Result<T, E = Error> = std::result::Result<T, E>;
@@ -108,6 +117,36 @@ enum Command {
         #[arg(long)]
         all: bool,
     },
+    /// Generate the CI jobs that build a directory of recipes: a GitHub Actions
+    /// workflow (from a template) and/or the jobs as JSON
+    Workflow {
+        #[arg(long, default_value = "recipes")]
+        recipes: PathBuf,
+        #[arg(long)]
+        platform: Subdir,
+        /// workflow template: its jobs.build is copied for every job
+        #[arg(long)]
+        template: Option<PathBuf>,
+        /// the GitHub Actions workflow to write
+        #[arg(long, requires = "template")]
+        out: Option<PathBuf>,
+        /// the jobs as JSON: {"stages": [[{"id", "name", "recipes", "needs"}]]}
+        #[arg(long)]
+        json: Option<PathBuf>,
+        /// at most this many recipes per job
+        #[arg(long, default_value_t = 25)]
+        max_batch: usize,
+        /// measured build times: {"recipes": {name: seconds}, "default", "job_overhead", "runners"}
+        #[arg(long)]
+        timings: Option<PathBuf>,
+        /// template variables, name=value: @name@ in the template
+        #[arg(long = "var", value_parser = parse_var)]
+        vars: Vec<(String, String)>,
+        /// the CI runs each stage after the whole previous one (e.g. fixed matrix
+        /// slots), not each job after its needs: schedule for that
+        #[arg(long)]
+        stage_barriers: bool,
+    },
     /// Pin a distribution's releases and their dependencies (rosdistro_snapshot.yaml)
     Snapshot {
         #[arg(long, short)]
@@ -146,6 +185,12 @@ enum Command {
         #[arg(long, default_value = "conda_build_config.yaml")]
         variant_config: PathBuf,
     },
+}
+
+fn parse_var(s: &str) -> std::result::Result<(String, String), String> {
+    s.split_once('=')
+        .map(|(k, v)| (k.to_string(), v.to_string()))
+        .ok_or_else(|| format!("{s}: expected name=value"))
 }
 
 fn write_json(value: &serde_json::Value, out: Option<&Path>) -> Result<()> {
@@ -277,6 +322,38 @@ fn run(command: Command) -> Result<()> {
     match command {
         Command::Generate { target, out, variant_config, all } => {
             generate_cmd(target, out, variant_config, all)
+        }
+        Command::Workflow {
+            recipes,
+            platform,
+            template,
+            out,
+            json,
+            max_batch,
+            timings,
+            vars,
+            stage_barriers,
+        } => {
+            if out.is_none() && json.is_none() {
+                return Err(Error::NothingToWrite);
+            }
+            let timings = match timings {
+                Some(path) => {
+                    let text = fs::read_to_string(&path)?;
+                    serde_json::from_str(&text).map_err(|source| Error::Timings { path, source })?
+                }
+                None => workflow::Timings::default(),
+            };
+            let template = template.zip(out);
+            let opts =
+                workflow::Options { platform, max_batch, timings, vars, stage_barriers, template, json };
+            if !workflow::generate(&recipes, &opts)? {
+                eprintln!("nothing to build");
+                if let Some(j) = opts.json {
+                    fs::write(j, r#"{"stages": []}"#)?;
+                }
+            }
+            Ok(())
         }
         Command::Snapshot { distro, rosdistro_ref, package, out, fill_dependencies } => {
             if fill_dependencies {
