@@ -1,238 +1,168 @@
 # vinca
 
-rattler-build recipe (i.e. conda recipe v1) generator for ROS packages
+Generates the [rattler-build](https://rattler.build) recipes of a ROS
+distribution, and the GitHub Actions workflow that builds them, for
+[RoboStack](https://robostack.github.io). A Rust rewrite of the Python vinca, reusing
+[pixi-build-ros](https://github.com/prefix-dev/pixi/tree/main/crates/pixi_build_ros)'s
+`package.xml` parsing and rattler-build's own crates for rendering.
 
-**vinca 0.3.0 is the last release of the Python vinca.** Its successor is a Rust
-rewrite ([vinca-rs](https://github.com/Tobias-Fischer/vinca-rs)), which takes over
-this repository after the release; the Python version stays available at the
-`v0.3.0` tag.
+Status: experimental. It generates the same recipes as the Python vinca for
+RoboStack's humble, about 20 times faster (see
+[Differences from Python vinca](#differences-from-python-vinca)).
 
-**WARNING**:
-This project is actively mantained and can frequently change based on the needs of the RoboStack project.
+The Python vinca lives on in the [`python`](https://github.com/RoboStack/vinca/tree/python)
+branch; its last release is [v0.3.0](https://github.com/RoboStack/vinca/releases/tag/v0.3.0).
 
-## Concept
+## Usage
 
-The tool generates `conda` rattler-build recipes to capture all the selected ROS packages.
+```bash
+# recipes for one target platform, without those already published on the
+# configuration's skip_existing channels (same name, version and build string)
+vinca generate --config vinca.yaml --platform linux-64 --out recipes
 
-## Example
+# every recipe, published or not
+vinca generate --platform linux-64 --all
 
-The repo contains a `vinca` tool that reads a `vinca.yaml` file that contains all its metadata.
+# the CI jobs that build ./recipes: as JSON, {"stages": [[{"id", "name", "recipes",
+# "needs"}]]} (RoboStack/vinca#201's format), and/or a workflow from a template
+vinca workflow --platform linux-64 --recipes recipes --timings build_timings.json \
+  --json jobs.json \
+  --template .github/build-template.yaml --out .github/workflows/build.yaml \
+  --var distro=humble --var branch=buildbranch_humble_linux_64
 
-For an up-to-date example of how to write a `vinca.yaml`, check the repos of the maintained RoboStack distros:
-* https://github.com/RoboStack/ros-noetic/
-* https://github.com/RoboStack/ros-humble
-* https://github.com/RoboStack/ros-jazzy/
+# pin a distribution's releases with their dependencies (rosdistro_snapshot.yaml)
+vinca snapshot --distro jazzy --rosdistro-ref jazzy/2026-10-05
 
-## Selecting and excluding packages
+# every selected package's requirements, as JSON (for dependency/pinning tools)
+vinca requirements --platform linux-64
 
-`packages_select_by_deps` lists the packages to build; their dependencies are added
-automatically. Two keys exclude packages again, as plain names or under a selector
-(`- if: win` / `then: [...]`), and both also take them out of
-`packages_select_by_deps`, so one selection can be narrowed per platform or per
-configuration:
-
-* `packages_exclude`: not built, and dropped from the dependencies of every other
-  package. Use it for a package that doesn't build on a platform and isn't needed.
-* `packages_skip`: not built, but packages that depend on it keep the dependency, for
-  example on a build that is already published.
-
-```yaml
-packages_select_by_deps:
-  - desktop
-  - foxglove_bridge
-packages_exclude:
-  - if: win
-    then:
-      - foxglove_bridge
+# solve recipes' host environments, one JSON request per line on stdin, with the
+# repodata kept in memory (RoboStack's check-deps: 161 s -> 30 s for humble)
+echo '{"recipe": "fake/recipe.yaml"}' | vinca solve --platform linux-64 -c conda-forge
 ```
 
-They replace `packages_skip_by_deps` and `packages_remove_from_deps`: a package that
-was in `packages_remove_from_deps` goes into `packages_exclude`, one that was only in
-`packages_skip_by_deps` into `packages_skip`. The old keys still work as before, with a
-deprecation warning.
+As a conda package: `pixi add -c https://prefix.dev/tobias-fischer/robostack-tools vinca` (every
+release is published there), `pixi build`, or a source dependency of another pixi workspace.
 
-A ROS package whose name a `conda_index` maps to a conda package (for example
-`tl_expected` mapped to `cpp-expected`) is not built: dependencies on it resolve to the
-conda package, and a ROS build would shadow that package under the same name.
+## Configuration
 
-## Sharing configuration between distributions
+A distribution is configured by its `vinca.yaml`, which can `extends:` another one
+(e.g. a base shared by several distributions):
 
-A `vinca.yaml` can build on another one with `extends: <path>` (relative to the file),
-for example one configuration per ROS distribution on top of a shared one:
+- package lists are combined, `mutex_package` is merged, every other key replaces
+  the base's;
+- selectors (`if`/`then`/`else`) are resolved for the target platform;
+- unknown keys are errors.
 
-```yaml
-# distros/jazzy/vinca.yaml
-extends: ../../shared/vinca.yaml
-ros_distro: jazzy
-mutex_package:
-  version: 0.19.0
-  run_constraints:
-    - libprotobuf 7.35.*   # replaces the shared libprotobuf constraint
-packages_exclude:
-  - if: win
-    then: [some_package]
+Each layer (each `vinca.yaml`) can have these next to it; for the per-package files,
+the extending layer's entry of a package wins:
+
+| file | |
+|---|---|
+| `<patch_dir>/<pkg>.patch`, `<pkg>.<platform>.patch` | source patches; `<platform>` is `linux`, `osx`, `win`, `unix` or `emscripten` |
+| `tests/<pkg>.yaml` | the package's tests |
+| `files/<pkg>/` | copied into the package's recipe directory (e.g. `ros_workspace`'s activation scripts) |
+| `pkg_additional_info.yaml` | per package: `build_number`, `additional_cmake_args`, dependency fixes (`add_host`, `remove_run`, …) |
+| `conda_index` files (e.g. `robostack.yaml`) | rosdep key → conda packages |
+
+`<pkg>` is a ROS or a conda name. Entries for packages that aren't in the
+distribution are warned about.
+
+The keys of `vinca.yaml`:
+
+| key | |
+|---|---|
+| `ros_distro` | the rosdistro distribution |
+| `rosdistro_snapshot` | pinned releases with their dependencies (`vinca snapshot`) |
+| `rosdistro_additional_recipes` | packages from elsewhere: `url`, `tag` or `rev`, `version`, `additional_folder`, `package_xml_name`, `submodules`, `override` |
+| `packages_select_by_deps` | the packages to build, with their dependencies |
+| `packages_exclude` | not built, and dropped from other packages' dependencies |
+| `packages_skip` | not built; dependents keep the dependency |
+| `conda_index` | rosdep key → conda packages (`robostack:` per platform) |
+| `patch_dir` | where the patches are |
+| `build_number`, `mutex_package`, `package_name_mode` | |
+| `skip_existing` | channels whose builds aren't built again |
+| `conditional_python_dependency` | only packages with Python content (ament_python, message packages, Python dependencies) get Python in host/run and with it the Python variants; the others are built once, with a test that they install no Python modules |
+
+An additional recipe that replaces a release of the snapshot needs
+`override: <reason>` (RoboStack/vinca#126); vinca warns when the release is newer.
+
+## The workflow
+
+vinca decides what each job builds and which jobs it waits for. How a job builds
+belongs to the caller: the template's `jobs.build` is copied once per job, in its
+place, with `@recipes@` replaced by the job's recipes (`@name@` for any
+`--var name=value`, in string values); its own `needs` and the template's other
+jobs are kept.
+Keep the job small (e.g. a composite action) so that many jobs fit GitHub's 500 KiB
+workflow limit.
+
+- Each job **needs only the jobs that build its recipes' dependencies**, not a whole
+  previous stage, so it starts once those are built, and a failure only skips the
+  recipes that depend on it.
+- Recipes are clustered into jobs by **earliest finish time**, taken in order of the
+  work that depends on them. Several schedules, from many small jobs to few large
+  ones, are simulated on the available runners (`runners` in the timings; 20, or 5
+  on macOS), and the fastest one that fits the size limit is written.
+- Legacy-name aliases (`ros-<distro>-<pkg>`) are built in their package's job.
+
+## Differences from Python vinca
+
+These are the Python vinca's recipes for RoboStack's humble (vinca 74d1e85 / RoboStack/vinca#200):
+
+- Same recipes on linux-64, osx-arm64 and win-64 (2531 / 2181 / 1837): patches,
+  sources, tests and metadata are identical.
+- Platform selectors are resolved at generation, so each recipe carries the
+  target's build script (`script: build_ament_cmake.sh`), not both.
+- The build scripts are pixi-build-ros's: one bash script per build type (ament_cmake,
+  ament_python, cmake, catkin), run with brush on Windows.
+- Packages that only wrap a conda-forge package (`generate_dummy_package_with_run_deps`)
+  only depend on it and the mutex.
+- Every ament package gets a `package_contents` test for its `package.xml` (RoboStack/vinca#108).
+- Licenses: an explicit table maps the common non-SPDX names, and everything else
+  has to be valid SPDX.
+
+`vinca snapshot` writes the same snapshot as the Python vinca-snapshot (checked for jazzy at
+`jazzy/2026-10-05`: 2469 packages, identical), in 23 s instead of 6 min. Snapshot
+entries without `dependencies` are an error: regenerate the snapshot.
+
+Not ported: GitLab/Azure pipelines, `vinca-migrate`, `variants_mode: local`,
+`skip_testing`, single-file recipes, archive and GitLab sources, remote `conda_index`,
+`-n` (skip-existing compares exact build strings).
+
+## For contributors
+
+```bash
+pixi run test         # cargo test
+pixi run lint         # cargo fmt, cargo clippy --all-targets -- -D warnings
+pixi run typos
+pixi run toml-format
+pixi run toml-lint
 ```
 
-- `packages_select_by_deps`, `packages_exclude` and `packages_skip` are combined (the
-  base's entries first).
-- `mutex_package` is merged: the extending file's keys win, and its `run_constraints`
-  replace the base's constraint on the same package and add the others.
-- Any other key of the extending file replaces the base's.
-- Files next to each configuration are combined too, relative to that
-  configuration's directory: `pkg_additional_info.yaml` and `<patch_dir>/dependencies.yaml`
-  per package (the extending file's keys win), patches and `tests/` per package (the
-  extending file's file wins), and `conda_index` files (the extending file's mappings
-  are looked up first).
+Data flow of `generate`, one module each:
 
-A base configuration can itself extend another one. Paths (`patch_dir`,
-`rosdistro_snapshot`, `rosdistro_additional_recipes`, `conda_index` files) are relative
-to the file that sets them.
+| module | |
+|---|---|
+| `config` | the `vinca.yaml` layers (`extends`), selectors resolved for the platform, and per layer the patches, tests, `pkg_additional_info.yaml` and `conda_index` files, keyed by `package_key` (the ROS name) |
+| `distro` | the snapshot (versions, sources, dependency graph) and the package.xml files: rosdistro's release cache, else the pinned tag on GitHub; REP 149 conditions in a fixed environment |
+| `generate` | selection, rosdep → conda names, RoboStack's per-package configuration (dependency fixes, tests, sources), aliases, wrappers and the mutex |
+| `recipe` | the typed recipe and its directory (recipe.yaml, scripts, patches, test files) |
+| `skip_existing` | drops the recipes whose builds are on the `skip_existing` channels |
+| `workflow` | jobs, their needs and the GitHub Actions workflow, from a directory of recipes (no network) |
 
-## Package tests
+Besides: `snapshot` (writes `rosdistro_snapshot.yaml`), `solve` (the `solve`
+subcommand: host environments against channels' repodata), `selectors`. License mapping (SPDX), the rosdep lookup, the requirement rules and the build scripts are pixi-build-ros's (shared with `pixi build`), which builds are published rattler-build's.
 
-`tests/<package>.yaml` (next to `vinca.yaml`, or next to a configuration it extends)
-becomes the `tests` section of the package's recipe. Selectors that test `ros_distro`
-are resolved by vinca, so one test file can serve several distributions; all other
-selectors are left to rattler-build:
+Network: `generate` and `requirements` fetch rosdistro's index and release cache
+(and package.xml files the cache doesn't match), `skip_existing` and `solve` the
+channels' repodata, `snapshot` rosdistro. `workflow` and the tests need none.
 
-```yaml
-tests:
-  - script:
-      - if: ros_distro in ["humble", "jazzy"]
-        then:
-          - if: osx
-            then: export ROS_LOCALHOST_ONLY=1 && launch_test smoke_test.py
-        else:
-          - launch_test smoke_test.py
-```
+The golden test (`src/golden.rs`) generates the offline distribution in
+`tests/fixture` for linux-64 and win-64 and compares with
+`tests/fixture/expected`; after an intended change, rewrite it with
+`VINCA_UPDATE_GOLDEN=1 cargo test golden` and review the diff.
 
-## Package naming
-
-The optional `package_name_mode` setting controls the transition from legacy distro-qualified names such as `ros-humble-rclcpp` to ROS-major-version names such as `ros2-rclcpp`:
-
-* `legacy` (default): generate only distro-qualified package names.
-* `both`: generate the new names and compatibility packages under the legacy names. Each compatibility package depends on the corresponding new package at the same version.
-* `new`: generate only the new names.
-
-Existing configurations remain on `legacy` when this setting is omitted. To start migrating a distribution to the new names, use:
-
-```yaml
-package_name_mode: both
-```
-
-Once users and downstream projects have migrated, switch to `new` to stop generating the compatibility packages. New ROS 1 package names use the `ros-` prefix; new ROS 2 package names use `ros2-`.
-
-## Python dependency
-
-By default every generated recipe has `python` in `build`, `host` and `run` (and
-`numpy`/`pip` in `host`), so building for several Python versions rebuilds every
-package once per version. With
-
-```yaml
-conditional_python_dependency: true
-```
-
-only packages that need Python get it in `host`/`run`: `ament_python` packages, members
-of `rosidl_interface_packages`, and packages that depend (build, exec, run or test) on
-`rclpy`, `pybind11`, `python_cmake_module`, `ament_cmake_python` or a rosdep key
-containing `python` or starting with `pybind`. All other packages only get a build-time
-interpreter pinned to `python_min`, which does not create a Python variant.
-
-## Variants mode
-
-The optional `variants_mode` setting controls how rattler-build receives the
-repository-level `conda_build_config.yaml`:
-
-- `global` (default) leaves generated recipes unchanged. Builds must pass the
-  root configuration explicitly, for example with
-  `rattler-build build ... -m ./conda_build_config.yaml`.
-- `local` generates a `variants.yaml` beside every `recipe.yaml`. Vinca converts
-  legacy comment selectors to v1 selectors and keeps only pins used by that
-  package. Builds must not pass the root configuration with `-m`, because an
-  explicit variant file takes precedence over the recipe-local file.
-
-```yaml
-variants_mode: local
-```
-
-Local mode requires `conda_build_config.yaml` next to `vinca.yaml`. Optional
-per-package additions or replacements can be declared in
-`pkg_additional_info.yaml`:
-
-```yaml
-my_ros_package:
-  variant_overrides:
-    c_stdlib_version:
-      - '2.28'
-```
-
-## Configuring setup-pixi in generated workflows
-
-Generated GitHub Actions workflows use `prefix-dev/setup-pixi@v0` by default. Override the action version in `vinca.yaml` when needed:
-
-```yaml
-setup_pixi_version: latest
-pixi_version: latest
-```
-
-`setup_pixi_version` selects the `prefix-dev/setup-pixi` action release and defaults to `v0`. `pixi_version` selects the Pixi binary installed by that action and defaults to `latest`. Semantic versions may be written with or without the `v` prefix; Vinca adds exactly one `v` when needed. Symbolic references such as `latest` and GitHub Action commit hashes are passed through unchanged, so a pinned action is also supported:
-
-```yaml
-setup_pixi_version: 0123456789abcdef0123456789abcdef01234567
-pixi_version: v0.78.0
-```
-
-Pinning a release or full action commit hash is recommended for reproducible workflows.
-
-## Managing conda-forge pinning
-
-RoboStack repositories can keep their global pins reproducible without copying and
-manually editing conda-forge's full pinning file. Add a `vinca_pinning.yaml` file:
-
-```yaml
-conda_forge_pinning_version: 2026.08.20.20.38.26
-migrations:
-  - libboost190
-pinning_overrides:
-  python:
-    - 3.14.* *_cp314
-  # Override every member of a zip_keys group together.
-  is_python_min:
-    - false
-  python_impl:
-    - cpython
-  # Remove a pin inherited from conda-forge-pinning.
-  docker_image: null
-```
-
-Render the build-tool input with:
-
-```shell
-vinca-pinning-render
-```
-
-The renderer downloads that exact `conda-forge-pinning` package and starts with its
-`conda_build_config.yaml`. It sorts the named migrations by `migrator_ts`, just as
-`conda-smithy` does, and combines each one using the [CFEP-9 variant algebra](https://github.com/conda-forge/cfep/blob/main/cfep-09.md).
-An override set to `null` removes that key from the generated config, including
-pins added by migrations. To remove a key in a `zip_keys` group, set every member
-of that group to `null`; the group is removed as well.
-
-For a full rebuild, update the base and eligible migrations with:
-
-```shell
-vinca-pinning-update --render
-```
-
-The updater updates the base `conda_forge_pinning_version` to the latest one, but keeps `pinning_overrides` unchanged. It uses existing generated recipes
-when available; otherwise it collects the would-be recipe dependencies for Linux,
-macOS, and Windows without fully generating the recipes. The ROS distro model and
-parsed group dependencies are reused across platforms. For each active, non-paused
-conda-forge migration, it checks the public
-conda-forge migration status and applies it only after all feedstocks producing the
-external dependencies of the selected ROS recipes are marked done. Previously
-applied migrations remain selected while they are active; migrations incorporated
-into a newer base disappear from the list automatically.
-
-Use repeatable `--platform` options to limit dependency discovery, and use `-d` when
-the RoboStack repository is not the current directory.
+To check that a change leaves real recipes alone, generate a distribution
+(e.g. RoboStack's `distros/<distro>/work`) with the old and the new binary and
+`diff -r` the two directories.
