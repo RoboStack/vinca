@@ -8,6 +8,7 @@ mod generate;
 mod golden;
 mod recipe;
 mod selectors;
+mod skip_existing;
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -44,6 +45,9 @@ enum Error {
     #[error(transparent)]
     #[diagnostic(transparent)]
     Recipe(#[from] recipe::Error),
+    #[error(transparent)]
+    #[diagnostic(transparent)]
+    SkipExisting(#[from] skip_existing::Error),
 }
 
 type Result<T, E = Error> = std::result::Result<T, E>;
@@ -76,6 +80,13 @@ enum Command {
         /// a directory of recipe directories may be)
         #[arg(long, default_value = "recipes")]
         out: PathBuf,
+        /// variant config the recipes are built with (to compare build strings
+        /// with the skip_existing channels)
+        #[arg(long, default_value = "conda_build_config.yaml")]
+        variant_config: PathBuf,
+        /// generate every recipe, also those already on the skip_existing channels
+        #[arg(long)]
+        all: bool,
     },
     /// The requirements of every selected package for a platform, as JSON
     Requirements {
@@ -157,7 +168,7 @@ fn write_recipes(g: &mut generate::Generator, out: &Path) -> Result<usize> {
     Ok(n)
 }
 
-fn generate_cmd(t: Target, out: PathBuf) -> Result<()> {
+fn generate_cmd(t: Target, out: PathBuf, variant_config: PathBuf, all: bool) -> Result<()> {
     let t0 = Instant::now();
     let (conf, distro) = load(&t)?;
     let mut g = generate::Generator::new(&conf, &distro);
@@ -165,6 +176,23 @@ fn generate_cmd(t: Target, out: PathBuf) -> Result<()> {
     eprintln!("{n} recipes generated in {:.1?}", t0.elapsed());
     if !g.unsatisfied.is_empty() {
         eprintln!("unsatisfied: {}", g.unsatisfied.iter().cloned().collect::<Vec<_>>().join(", "));
+    }
+    if !all && !conf.skip_existing.is_empty() {
+        // the generated recipes' names (one directory per recipe)
+        let names: Vec<String> = fs::read_dir(&out)?
+            .filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().to_string()))
+            .collect();
+        let mutex = conf.mutex_package.as_ref().map(|m| m.name.as_str());
+        let published =
+            skip_existing::published(&conf.skip_existing, t.platform, &conf.ros_distro, mutex, &names)?;
+        let variants = variant_config.is_file().then_some(variant_config.as_path());
+        let removed = skip_existing::remove_built(&out, t.platform, variants, &published)?;
+        eprintln!(
+            "{} recipes already published, {} left to build ({:.1?})",
+            removed.len(),
+            n - removed.len(),
+            t0.elapsed()
+        );
     }
     Ok(())
 }
@@ -196,7 +224,9 @@ fn main() -> miette::Result<()> {
 
 fn run(command: Command) -> Result<()> {
     match command {
-        Command::Generate { target, out } => generate_cmd(target, out),
+        Command::Generate { target, out, variant_config, all } => {
+            generate_cmd(target, out, variant_config, all)
+        }
         Command::Requirements { target, out } => requirements_cmd(target, out),
     }
 }
