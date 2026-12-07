@@ -1,0 +1,224 @@
+//! vinca-rs: rattler-build recipes and the CI workflow building them, for a ROS
+//! distribution (RoboStack).
+
+mod config;
+mod distro;
+mod generate;
+#[cfg(test)]
+mod golden;
+mod recipe;
+mod selectors;
+
+use std::collections::{BTreeMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+use clap::{Args, Parser, Subcommand};
+use fs_err as fs;
+use miette::Diagnostic;
+use pixi_build_ros::package_xml::PackageXml;
+use rattler_conda_types::Subdir;
+use thiserror::Error;
+
+#[derive(Debug, Error, Diagnostic)]
+enum Error {
+    #[error("{} is not a recipes directory: it has {}", dir.display(), entry.display())]
+    #[diagnostic(help(
+        "--out is emptied first, so it must be empty or hold only recipe directories \
+         (each with a recipe.yaml); give another --out or remove it yourself"
+    ))]
+    NotRecipesDir { dir: PathBuf, entry: PathBuf },
+    #[error(transparent)]
+    Io(#[from] std::io::Error),
+    #[error(transparent)]
+    Json(#[from] serde_json::Error),
+    #[error(transparent)]
+    #[diagnostic(transparent)]
+    Config(#[from] config::Error),
+    #[error(transparent)]
+    #[diagnostic(transparent)]
+    Distro(#[from] distro::Error),
+    #[error(transparent)]
+    #[diagnostic(transparent)]
+    Generate(#[from] generate::Error),
+    #[error(transparent)]
+    #[diagnostic(transparent)]
+    Recipe(#[from] recipe::Error),
+}
+
+type Result<T, E = Error> = std::result::Result<T, E>;
+
+#[derive(Parser)]
+#[command(version, about)]
+struct Cli {
+    #[command(subcommand)]
+    command: Command,
+}
+
+/// What `generate` and `requirements` work on.
+#[derive(Args)]
+struct Target {
+    /// the vinca.yaml to generate from
+    #[arg(long, default_value = "vinca.yaml")]
+    config: PathBuf,
+    /// conda subdir to generate for
+    #[arg(long)]
+    platform: Subdir,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Generate the recipes of a distribution for one target platform
+    Generate {
+        #[command(flatten)]
+        target: Target,
+        /// where the recipes go (one directory per recipe; emptied first, which only
+        /// a directory of recipe directories may be)
+        #[arg(long, default_value = "recipes")]
+        out: PathBuf,
+    },
+    /// The requirements of every selected package for a platform, as JSON
+    Requirements {
+        #[command(flatten)]
+        target: Target,
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+}
+
+fn write_json(value: &serde_json::Value, out: Option<&Path>) -> Result<()> {
+    let text = serde_json::to_string_pretty(value)?;
+    match out {
+        Some(p) => fs::write(p, text)?,
+        None => println!("{text}"),
+    }
+    Ok(())
+}
+
+/// The configuration and the distribution it builds.
+fn load(t: &Target) -> Result<(config::Config, distro::Distro)> {
+    let conf = config::read(&t.config, t.platform)?;
+    let distro = distro::Distro::load(&conf)?;
+    Ok((conf, distro))
+}
+
+/// The selected packages, with every package.xml they need fetched, and
+/// ros_base's packages (for `<group_depend>`).
+fn select(g: &generate::Generator) -> Result<(Vec<String>, Vec<PackageXml>)> {
+    let packages = g.select()?;
+    // the distribution's packages, whether selected for this platform or not
+    let unmatched = g.conf.unmatched(|p| g.distro.has(p));
+    if !unmatched.is_empty() {
+        eprintln!("warning: entries for packages not in the distribution: {}", unmatched.join(", "));
+    }
+    let ros_base_names = g.distro.depends("ros_base", &HashSet::new())?;
+    let fetched = g.distro.prefetch(packages.iter().chain(ros_base_names.iter()))?;
+    eprintln!("{} packages selected; {fetched} package.xml files fetched", packages.len());
+    let ros_base = ros_base_names.iter().filter_map(|p| g.distro.package(p).ok()).collect();
+    Ok((packages, ros_base))
+}
+
+/// Empty `out` for the new recipes, if it is a recipes directory (only
+/// subdirectories with a recipe.yaml): never anything else, e.g. `--out .`.
+fn clear_recipes_dir(out: &Path) -> Result<()> {
+    if !out.exists() {
+        return Ok(());
+    }
+    for e in fs::read_dir(out)? {
+        let path = e?.path();
+        if !path.join("recipe.yaml").is_file() {
+            return Err(Error::NotRecipesDir { dir: out.into(), entry: path });
+        }
+    }
+    Ok(fs::remove_dir_all(out)?)
+}
+
+/// Every recipe of the distribution, in `out` (emptied first); how many.
+fn write_recipes(g: &mut generate::Generator, out: &Path) -> Result<usize> {
+    let (packages, ros_base) = select(g)?;
+    clear_recipes_dir(out)?;
+    fs::create_dir_all(out)?;
+    let mut n = 0;
+    for ros in &packages {
+        let Some(dir) = g.package(ros, &ros_base)? else {
+            continue;
+        };
+        dir.write(out)?;
+        n += 1;
+        if let Some(alias) = g.alias(ros, &dir.recipe) {
+            alias.write(out)?;
+            n += 1;
+        }
+    }
+    if let Some(m) = g.mutex() {
+        m.write(out)?;
+        n += 1;
+    }
+    Ok(n)
+}
+
+fn generate_cmd(t: Target, out: PathBuf) -> Result<()> {
+    let t0 = Instant::now();
+    let (conf, distro) = load(&t)?;
+    let mut g = generate::Generator::new(&conf, &distro);
+    let n = write_recipes(&mut g, &out)?;
+    eprintln!("{n} recipes generated in {:.1?}", t0.elapsed());
+    if !g.unsatisfied.is_empty() {
+        eprintln!("unsatisfied: {}", g.unsatisfied.iter().cloned().collect::<Vec<_>>().join(", "));
+    }
+    Ok(())
+}
+
+fn requirements_cmd(t: Target, out: Option<PathBuf>) -> Result<()> {
+    let (conf, distro) = load(&t)?;
+    let mut g = generate::Generator::new(&conf, &distro);
+    let (selected, ros_base) = select(&g)?;
+    let mut packages = BTreeMap::new();
+    for ros in &selected {
+        if let Some(dir) = g.package(ros, &ros_base)? {
+            packages.insert(ros.clone(), serde_json::to_value(&dir.recipe.requirements)?);
+        }
+    }
+    write_json(
+        &serde_json::json!({
+            "platform": t.platform,
+            "prefix": g.prefix(),
+            "packages": packages,
+            "run_constraints": conf.mutex_package.as_ref().map(|m| m.run_constraints.clone()).unwrap_or_default(),
+        }),
+        out.as_deref(),
+    )
+}
+
+fn main() -> miette::Result<()> {
+    Ok(run(Cli::parse().command)?)
+}
+
+fn run(command: Command) -> Result<()> {
+    match command {
+        Command::Generate { target, out } => generate_cmd(target, out),
+        Command::Requirements { target, out } => requirements_cmd(target, out),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_recipes_directory_is_emptied() {
+        let tmp = tempfile::tempdir().unwrap();
+        let out = tmp.path().join("recipes");
+        clear_recipes_dir(&out).unwrap(); // missing: nothing to do
+        fs::create_dir_all(out.join("ros-x")).unwrap();
+        fs::write(out.join("ros-x/recipe.yaml"), "").unwrap();
+        clear_recipes_dir(&out).unwrap();
+        assert!(!out.exists());
+
+        fs::create_dir_all(out.join("ros-x")).unwrap();
+        fs::write(out.join("ros-x/recipe.yaml"), "").unwrap();
+        fs::write(out.join("README.md"), "").unwrap();
+        assert!(matches!(clear_recipes_dir(&out), Err(Error::NotRecipesDir { .. })));
+        assert!(out.join("ros-x/recipe.yaml").exists());
+    }
+}
