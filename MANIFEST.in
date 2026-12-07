@@ -1,2 +1,0 @@
-recursive-include vinca/templates *
-recursive-include vinca/ci_templates *
