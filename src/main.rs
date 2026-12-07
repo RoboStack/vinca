@@ -10,6 +10,7 @@ mod recipe;
 mod selectors;
 mod skip_existing;
 mod snapshot;
+mod solve;
 
 use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
@@ -52,6 +53,9 @@ enum Error {
     #[error(transparent)]
     #[diagnostic(transparent)]
     Snapshot(#[from] snapshot::Error),
+    #[error(transparent)]
+    #[diagnostic(transparent)]
+    Solve(#[from] solve::Error),
 }
 
 type Result<T, E = Error> = std::result::Result<T, E>;
@@ -128,6 +132,19 @@ enum Command {
         target: Target,
         #[arg(long)]
         out: Option<PathBuf>,
+    },
+    /// Solve recipes' host environments, one JSON request per stdin line
+    /// (`{"recipe": path, "glibc": optional}`), with the repodata kept in memory:
+    /// `{"ok", "text"}` per line, as `rattler-build --render-only --with-solve` decides,
+    /// with `"error"` when a request couldn't be answered (e.g. invalid, or no repodata)
+    Solve {
+        #[arg(long)]
+        platform: Subdir,
+        /// channels, as rattler-build's -c
+        #[arg(long = "channel", short = 'c', required = true)]
+        channels: Vec<String>,
+        #[arg(long, default_value = "conda_build_config.yaml")]
+        variant_config: PathBuf,
     },
 }
 
@@ -269,6 +286,9 @@ fn run(command: Command) -> Result<()> {
             }
         }
         Command::Requirements { target, out } => requirements_cmd(target, out),
+        Command::Solve { platform, channels, variant_config } => {
+            Ok(solve::serve(platform, &channels, variant_config)?)
+        }
     }
 }
 
