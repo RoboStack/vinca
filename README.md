@@ -104,7 +104,9 @@ workflow limit.
   work that depends on them. Several schedules, from many small jobs to few large
   ones, are simulated on the available runners (`runners` in the timings; 20, or 5
   on macOS), and the fastest one that fits the size limit is written.
-- Legacy-name aliases (`ros-<distro>-<pkg>`) are built in their package's job.
+- Legacy-name aliases (`ros-<distro>-<pkg>`) are built in their package's job. They count
+  towards `--max-batch`, but are never split from their package to keep to it.
+- The jobs are called `job_0`, `job_1`, ...; a template job with such a name is an error.
 
 ## Differences from Python vinca
 
@@ -124,7 +126,9 @@ These are the Python vinca's recipes for RoboStack's humble (vinca 74d1e85 / Rob
 
 `vinca snapshot` writes the same snapshot as the Python vinca-snapshot (checked for jazzy at
 `jazzy/2026-10-05`: 2469 packages, identical), in 23 s instead of 6 min. Snapshot
-entries without `dependencies` are an error: regenerate the snapshot.
+entries without `dependencies` are an error: regenerate the snapshot. A package whose
+`package.xml` can't be read is an error too, and no snapshot is written; leave out one that
+is really gone with `--allow-missing <package>`.
 
 Not ported: GitLab/Azure pipelines, `vinca-migrate`, `variants_mode: local`,
 `skip_testing`, single-file recipes, archive and GitLab sources, remote `conda_index`,

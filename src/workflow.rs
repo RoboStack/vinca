@@ -23,7 +23,7 @@ use serde::Deserialize;
 use serde_yaml::{Mapping, Value};
 use thiserror::Error;
 
-use crate::selectors::evaluate_for_platform;
+use crate::selectors::{evaluate_for_platform, evaluate_recipe};
 
 #[derive(Debug, Error, Diagnostic)]
 pub enum Error {
@@ -44,6 +44,9 @@ pub enum Error {
     },
     #[error("the workflow template has no jobs.build")]
     NoBuildJob,
+    #[error("the workflow template's job `{0}` has the name of a generated job")]
+    #[diagnostic(help("the jobs made from jobs.build are called job_0, job_1, ...: rename the template's"))]
+    JobName(String),
     #[error("no schedule fits GitHub's {} KiB workflow limit", MAX_WORKFLOW_BYTES / 1024)]
     #[diagnostic(help("raise --max-batch"))]
     TooLarge,
@@ -92,7 +95,7 @@ struct Recipe {
     trivial: bool,
 }
 
-/// Every package name a requirement list mentions, both branches of selectors.
+/// Every package name a requirement list mentions, both branches of the selectors left.
 fn names(v: &Value, out: &mut BTreeSet<String>) {
     match v {
         Value::String(s) => {
@@ -112,7 +115,28 @@ fn names(v: &Value, out: &mut BTreeSet<String>) {
     }
 }
 
-fn read_recipes(dir: &Path) -> Result<BTreeMap<String, Recipe>> {
+/// The packages the environments of a recipe's tests need, both branches of the
+/// selectors left.
+fn test_names(v: &Value, out: &mut BTreeSet<String>) {
+    match v {
+        Value::Sequence(tests) => tests.iter().for_each(|t| test_names(t, out)),
+        Value::Mapping(m) if m.contains_key("if") => {
+            for branch in ["then", "else"].iter().filter_map(|k| m.get(k)) {
+                test_names(branch, out);
+            }
+        }
+        Value::Mapping(m) => {
+            if let Some(requirements) = m.get("requirements") {
+                for section in ["build", "run"] {
+                    names(&requirements[section], out);
+                }
+            }
+        }
+        _ => {}
+    }
+}
+
+fn read_recipes(dir: &Path, platform: Subdir) -> Result<BTreeMap<String, Recipe>> {
     let mut out = BTreeMap::new();
     for e in fs::read_dir(dir)? {
         let path = e?.path().join("recipe.yaml");
@@ -122,17 +146,18 @@ fn read_recipes(dir: &Path) -> Result<BTreeMap<String, Recipe>> {
         let r: Value = serde_yaml::from_str(&fs::read_to_string(&path)?)
             .map_err(|source| Error::Parse { path: path.clone(), source })?;
         let name = r["package"]["name"].as_str().ok_or_else(|| Error::NoName(path.clone()))?.to_string();
+        // what this platform's build needs
+        let active = |v: &Value| {
+            evaluate_recipe(v, platform.as_str())
+                .map_err(|source| Error::Selector { path: path.clone(), source })
+        };
+        let requirements = active(&r["requirements"])?;
         let mut deps = BTreeSet::new();
         for section in ["build", "host", "run"] {
-            names(&r["requirements"][section], &mut deps);
+            names(&requirements[section], &mut deps);
         }
         // a test environment needs its requirements built first, too
-        if let Some(tests) = r.get("tests").and_then(Value::as_sequence) {
-            for t in tests {
-                names(&t["requirements"]["run"], &mut deps);
-                names(&t["requirements"]["build"], &mut deps);
-            }
-        }
+        test_names(&active(&r["tests"])?, &mut deps);
         let trivial = r["build"].get("script").is_none_or(|s| s.as_str() == Some(""));
         out.insert(name, Recipe { deps, trivial });
     }
@@ -259,6 +284,17 @@ impl<'a> Graph<'a> {
         clock.secs(p) + self.followers.get(p).into_iter().flatten().map(|f| clock.secs(f)).sum::<f64>()
     }
 
+    /// How many recipes the recipe adds to a job: itself and its followers.
+    fn count(&self, p: &str) -> usize {
+        1 + self.followers.get(p).map_or(0, Vec::len)
+    }
+
+    /// Whether a job of these recipes has room for another under `max_batch`, the
+    /// followers of each counted.
+    fn has_room(&self, job: &[String], p: &str, max_batch: usize) -> bool {
+        job.iter().map(|q| self.count(q)).sum::<usize>() + self.count(p) <= max_batch
+    }
+
     /// Jobs of scheduled recipes, with their followers.
     fn expand(&self, jobs: Vec<Vec<String>>) -> Vec<Vec<String>> {
         jobs.into_iter()
@@ -312,7 +348,7 @@ fn batch(
             .iter()
             .enumerate()
             .filter(|(j, job)| {
-                job.recipes.len() < max_batch
+                g.has_room(&job.recipes, p, max_batch)
                     && dep_jobs.iter().all(|(k, f)| k == j || *f <= job.start + 1e-6)
             })
             .map(|(j, job)| (j, job.end + own))
@@ -372,7 +408,7 @@ fn batch_staged(
                 .or_else(|| {
                     (0..stage_jobs.len())
                         .filter(|&j| {
-                            stage_jobs[j].0.len() < max_batch && stage_jobs[j].1 + t <= length + 1e-6
+                            g.has_room(&stage_jobs[j].0, p, max_batch) && stage_jobs[j].1 + t <= length + 1e-6
                         })
                         .min_by(|&a, &b| stage_jobs[a].1.total_cmp(&stage_jobs[b].1))
                 })
@@ -411,7 +447,7 @@ fn batch_staged(
                     }
                 });
                 if let (true, Some(j)) = (fits, host)
-                    && stage_jobs[j].0.len() < max_batch
+                    && g.has_room(&stage_jobs[j].0, c, max_batch)
                     && stage_jobs[j].1 + g.own(c, clock) <= length + 1e-6
                 {
                     place(c, Some(j), &mut stage_jobs, &mut in_job);
@@ -463,6 +499,11 @@ fn job_name(job: &[String]) -> String {
 fn render(template: &Value, jobs: &[Vec<String>], needs: &[BTreeSet<usize>]) -> Result<String> {
     let tpl_jobs = template["jobs"].as_mapping().ok_or(Error::NoBuildJob)?;
     let job_tpl = tpl_jobs.get("build").filter(|j| j.is_mapping()).ok_or(Error::NoBuildJob)?;
+    // generated names whatever the schedule: a template doesn't work only sometimes
+    let generated = |k: &&str| k.strip_prefix("job_").is_some_and(|n| n.parse::<usize>().is_ok());
+    if let Some(name) = tpl_jobs.keys().filter_map(Value::as_str).find(generated) {
+        return Err(Error::JobName(name.to_string()));
+    }
     // the template's own needs (e.g. a set-up job of the template) come first
     let own_needs = match job_tpl.get("needs") {
         Some(Value::Sequence(s)) => s.clone(),
@@ -508,7 +549,7 @@ fn render(template: &Value, jobs: &[Vec<String>], needs: &[BTreeSet<usize>]) -> 
 
 /// Write the outputs for the recipes; false when there is nothing to build.
 pub fn generate(recipes_dir: &Path, opts: &Options) -> Result<bool> {
-    let recipes = read_recipes(recipes_dir)?;
+    let recipes = read_recipes(recipes_dir, opts.platform)?;
     if recipes.is_empty() {
         return Ok(false);
     }
@@ -694,6 +735,50 @@ mod tests {
         insta::assert_snapshot!(levels(&recipes).unwrap_err(), @"dependency cycle: a -> b -> a");
     }
 
+    /// The dependencies of recipe `a`, next to a recipe `b` that needs `a` if `b_needs_a`.
+    fn deps_of_a(a: &str, b_needs_a: bool, platform: Subdir) -> Result<Vec<String>> {
+        let tmp = tempfile::tempdir().unwrap();
+        let b = if b_needs_a { "requirements: {host: [a]}" } else { "" };
+        for (name, rest) in [("a", a), ("b", b)] {
+            fs::create_dir(tmp.path().join(name)).unwrap();
+            let text = format!("package: {{name: {name}}}\nbuild: {{script: x}}\n{rest}\n");
+            fs::write(tmp.path().join(name).join("recipe.yaml"), text).unwrap();
+        }
+        let recipes = read_recipes(tmp.path(), platform)?;
+        levels(&recipes)?;
+        Ok(recipes["a"].deps.iter().cloned().collect())
+    }
+
+    #[test]
+    fn conditional_tests_order_the_jobs() {
+        let tests = "tests: [{if: unix, then: {script: x, requirements: {run: [b]}}}]";
+        assert_eq!(deps_of_a(tests, false, Subdir::Linux64).unwrap(), ["b"]);
+        assert!(deps_of_a(tests, false, Subdir::Win64).unwrap().is_empty());
+        // decided by a variant: both branches
+        let tests = "tests: [{if: 'python == \"3.12\"', then: {script: x}, else: [{script: x, requirements: {build: [b]}}]}]";
+        assert_eq!(deps_of_a(tests, false, Subdir::Linux64).unwrap(), ["b"]);
+    }
+
+    #[test]
+    fn only_the_platforms_requirements_make_a_cycle() {
+        let requirements = "requirements: {host: [{if: win, then: [b]}]}";
+        assert!(deps_of_a(requirements, true, Subdir::Linux64).unwrap().is_empty());
+        insta::assert_snapshot!(deps_of_a(requirements, true, Subdir::Win64).unwrap_err(), @"dependency cycle: a -> b -> a");
+        let cross = "requirements: {build: [{if: build_platform != target_platform, then: [b]}]}";
+        assert!(deps_of_a(cross, true, Subdir::Linux64).unwrap().is_empty());
+    }
+
+    #[test]
+    fn template_job_with_a_generated_name_is_an_error() {
+        let jobs = vec![vec!["a".to_string()]];
+        for template in ["{build: {}, job_0: {}}", "{job_0: {}, build: {}}"] {
+            let tpl: Value = serde_yaml::from_str(&format!("jobs: {template}")).unwrap();
+            insta::allow_duplicates! {
+                insta::assert_snapshot!(render(&tpl, &jobs, &[BTreeSet::new()]).unwrap_err(), @"the workflow template's job `job_0` has the name of a generated job");
+            }
+        }
+    }
+
     #[test]
     fn needs_only_the_dependencies_jobs() {
         // a <- b, c independent; a and c are slow, so they get their own jobs
@@ -795,5 +880,27 @@ mod tests {
         let t = Timings::default();
         let clock = Clock { t: &t, default: 20.0, overhead: 30.0, runners: 20 };
         assert_eq!(batch(&recipes, &clock, 5, 0.0).unwrap(), [vec!["ros2-x", "ros-humble-x"]]);
+    }
+
+    #[test]
+    fn max_batch_counts_aliases() {
+        let recipes = recipes(&[
+            ("ros2-x", &[], false),
+            ("ros-humble-x", &["ros2-x"], true),
+            ("ros2-y", &["ros2-x"], false),
+            ("ros2-z", &["ros2-y"], false),
+        ]);
+        let t = Timings::default();
+        let clock = Clock { t: &t, default: 20.0, overhead: 30.0, runners: 20 };
+        // an alias stays with its package, also in a job for a single recipe
+        for (max_batch, jobs) in [
+            (1, vec![vec!["ros2-x", "ros-humble-x"], vec!["ros2-y"], vec!["ros2-z"]]),
+            (2, vec![vec!["ros2-x", "ros-humble-x"], vec!["ros2-y", "ros2-z"]]),
+            (3, vec![vec!["ros2-x", "ros-humble-x", "ros2-y"], vec!["ros2-z"]]),
+        ] {
+            assert_eq!(batch(&recipes, &clock, max_batch, f64::INFINITY).unwrap(), jobs);
+            let staged = batch_staged(&recipes, &clock, max_batch).unwrap().0;
+            assert!(staged.iter().all(|j| j.len() <= max_batch.max(2)), "{staged:?}");
+        }
     }
 }

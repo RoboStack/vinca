@@ -133,7 +133,8 @@ enum Command {
         /// the jobs as JSON: {"stages": [[{"id", "name", "recipes", "needs"}]]}
         #[arg(long)]
         json: Option<PathBuf>,
-        /// at most this many recipes per job
+        /// at most this many recipes per job, legacy-name aliases included (an alias is
+        /// built in the job of its package, even if that exceeds the limit)
         #[arg(long, default_value_t = 25)]
         max_batch: usize,
         /// measured build times: {"recipes": {name: seconds}, "default", "job_overhead", "runners"}
@@ -158,6 +159,10 @@ enum Command {
         /// only this package and its dependencies
         #[arg(long, short)]
         package: Option<String>,
+        /// leave this package out if its package.xml can't be read, e.g. because its
+        /// release repository was removed (any other such package is an error)
+        #[arg(long, value_name = "PACKAGE")]
+        allow_missing: Vec<String>,
         #[arg(long, short, default_value = "rosdistro_snapshot.yaml")]
         out: PathBuf,
         /// don't snapshot again: add the dependencies to the entries of `out` that
@@ -355,11 +360,18 @@ fn run(command: Command) -> Result<()> {
             }
             Ok(())
         }
-        Command::Snapshot { distro, rosdistro_ref, package, out, fill_dependencies } => {
+        Command::Snapshot { distro, rosdistro_ref, package, allow_missing, out, fill_dependencies } => {
             if fill_dependencies {
                 Ok(snapshot::fill_dependencies(&distro, &out)?)
             } else {
-                Ok(snapshot::write(&distro, rosdistro_ref.as_deref(), package.as_deref(), &out)?)
+                let allow_missing = allow_missing.into_iter().collect();
+                Ok(snapshot::write(
+                    &distro,
+                    rosdistro_ref.as_deref(),
+                    package.as_deref(),
+                    &allow_missing,
+                    &out,
+                )?)
             }
         }
         Command::Requirements { target, out } => requirements_cmd(target, out),

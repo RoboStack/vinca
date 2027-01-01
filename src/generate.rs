@@ -277,6 +277,7 @@ impl<'a> Generator<'a> {
         let groups: Vec<String> = xml
             .group_depends
             .iter()
+            .filter(|g| g.is_active())
             .flat_map(|g| {
                 ros_base
                     .iter()

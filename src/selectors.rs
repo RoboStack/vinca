@@ -112,6 +112,18 @@ pub fn evaluate_for_platform(data: &Value, platform: &str) -> Result<Value> {
     Ok(process(data, &|e| Some(eval(e, &ctx)))?.unwrap_or(Value::Null))
 }
 
+/// A recipe's selectors that its (native) build platform decides; those that also
+/// depend on a variant are left as they are, with both branches.
+pub fn evaluate_recipe(data: &Value, platform: &str) -> Result<Value> {
+    let mut ctx = platform_flags(platform);
+    ctx.insert("build_platform".into(), platform.into());
+    let cond = |e: &str| match eval(e, &ctx) {
+        Err(Error::Unknown { .. }) => None,
+        result => Some(result),
+    };
+    Ok(process(data, &cond)?.unwrap_or(Value::Null))
+}
+
 /// Only the selectors that mention `ros_distro` (test files shared by distros),
 /// with the platform's names too (`linux and ros_distro == "humble"`): the
 /// recipes are generated per platform. The others are left for rattler-build.
