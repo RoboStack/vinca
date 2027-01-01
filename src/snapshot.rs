@@ -91,6 +91,30 @@ fn collect(
     if unreadable.is_empty() { Ok(snapshot) } else { Err(Error::Unreadable(unreadable)) }
 }
 
+/// A released package and its released dependencies, transitively.
+fn with_dependencies(
+    root: &str,
+    released: impl Fn(&str) -> bool,
+    parse: impl Fn(&str) -> Result<PackageXml, distro::Error>,
+    allow_missing: &BTreeSet<String>,
+) -> Result<BTreeSet<String>> {
+    if !released(root) {
+        return Err(distro::Error::NotReleased(root.to_string()).into());
+    }
+    let mut todo = vec![root.to_string()];
+    let mut names = BTreeSet::new();
+    while let Some(p) = todo.pop() {
+        if names.insert(p.clone()) {
+            match parse(&p) {
+                Ok(xml) => todo.extend(direct_depends(&xml, &released)),
+                Err(_) if allow_missing.contains(&p) => {}
+                Err(e) => return Err(e.into()),
+            }
+        }
+    }
+    Ok(names)
+}
+
 pub fn write(
     distro: &str,
     rosdistro_ref: Option<&str>,
@@ -104,21 +128,10 @@ pub fn write(
     let parse = |pkg: &str| parse_package(&rd.package_xml(&client, pkg)?, pkg, &env);
     let released = |n: &str| rd.releases.contains_key(n);
 
-    let mut names: BTreeSet<String> = rd.releases.keys().cloned().collect();
-    if let Some(root) = package {
-        // the package and its dependencies, transitively
-        let mut todo = vec![root.to_string()];
-        names = BTreeSet::new();
-        while let Some(p) = todo.pop() {
-            if names.insert(p.clone()) {
-                match parse(&p) {
-                    Ok(xml) => todo.extend(direct_depends(&xml, released)),
-                    Err(_) if allow_missing.contains(&p) => {}
-                    Err(e) => return Err(e.into()),
-                }
-            }
-        }
-    }
+    let names = match package {
+        Some(root) => with_dependencies(root, released, parse, allow_missing)?,
+        None => rd.releases.keys().cloned().collect(),
+    };
     let entries: Vec<(String, Result<Entry, distro::Error>)> = names
         .into_par_iter()
         .map(|pkg| {
@@ -214,5 +227,17 @@ mod tests {
         ");
         let snapshot = collect(entries(), &allow(&["b", "c"])).unwrap();
         assert_eq!(snapshot.keys().collect::<Vec<_>>(), ["a"]);
+    }
+
+    #[test]
+    fn root_package_has_to_be_released() {
+        let released = |n: &str| n == "a";
+        let parse = |pkg: &str| Err(distro::Error::NoPackageXml(pkg.into()));
+        let allow = BTreeSet::from(["a".to_string(), "typo".to_string()]);
+        assert_eq!(
+            with_dependencies("a", released, parse, &allow).unwrap(),
+            BTreeSet::from(["a".to_string()])
+        );
+        insta::assert_snapshot!(with_dependencies("typo", released, parse, &allow).unwrap_err(), @"typo is not released");
     }
 }
