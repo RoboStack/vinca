@@ -1,0 +1,18 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/prefix-dev/recipe-format/main/schema.json
+
+package:
+  name: ros-humble-demo-wrapped
+  version: 2.1.0
+build:
+  number: 3
+  script: ''
+  noarch: generic
+requirements:
+  run:
+  - ros2-demo-wrapped ==2.1.0
+  - ros2-distro-mutex 0.7.* humble_*
+about:
+  summary: Compatibility package for ros2-demo-wrapped
+extra:
+  recipe-maintainers:
+  - ros-forge

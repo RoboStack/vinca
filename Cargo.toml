@@ -1,0 +1,47 @@
+[package]
+name = "vinca"
+version = "0.4.0"
+edition = "2024"
+description = "Conda (rattler-build) recipe and CI workflow generator for ROS distributions (RoboStack)"
+repository = "https://github.com/RoboStack/vinca"
+license = "MIT"
+publish = false
+
+[[bin]]
+name = "vinca"
+path = "src/main.rs"
+
+[dependencies]
+clap = { version = "4", features = ["derive"] }
+flate2 = "1"
+fs-err = "3"
+indexmap = { version = "2", features = ["serde"] }
+miette = { version = "7", features = ["fancy"] }
+minijinja = "2"
+# package.xml parsing (REP 149 conditions)
+# package.xml handling, names, build scripts and requirement rules shared with pixi
+pixi-build-ros = { git = "https://github.com/prefix-dev/pixi.git", tag = "pixi-build-ros-v0.8.0" }
+rattler_build_core = { version = "0.2.28", default-features = false, features = ["rustls"] }
+rattler_build_recipe = "0.1.27"
+rattler_build_variant_config = "0.1.27"
+rattler_conda_types = { version = "0.59", default-features = false }
+# pixi's repodata fetching (with tokio and url): sharded repodata, compression, HTTP caching
+rattler_repodata_gateway = { version = "0.38", default-features = false, features = ["gateway", "rustls"] }
+rattler_solve = { version = "13", default-features = false, features = ["resolvo"] }
+rattler_virtual_packages = { version = "8.1", default-features = false }
+rayon = "1"
+reqwest = { version = "0.12", default-features = false, features = ["blocking", "json", "rustls-tls"] }
+roxmltree = "0.21"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+serde_yaml = "0.9"
+thiserror = "2"
+tokio = { version = "1", features = ["rt-multi-thread"] }
+url = "2"
+
+[dev-dependencies]
+insta = { version = "1", features = ["json"] }
+tempfile = "3"
+
+[profile.release]
+lto = "thin"
